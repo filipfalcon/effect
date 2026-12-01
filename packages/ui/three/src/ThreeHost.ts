@@ -4,7 +4,8 @@
  * - `makeHost`: the `Renderer.Host` that renders a tree into a Three.js
  *   scene.
  * - `layer`: the runtime around a scene, without a renderer or the DOM: a
- *   host, a frame loop, the viewport and the camera fitted to it.
+ *   host, a frame loop, the viewport, the camera fitted to it, and pointer
+ *   input.
  *
  * The rest of this note is about the host itself.
  *
@@ -55,6 +56,10 @@
  * viewed through. The host reports the camera marked last to
  * `onCameraChange` whenever it changes: when one is marked, unmarked or
  * disposed.
+ *
+ * **Events.** An object in the scene graph keeps the pointer handlers its
+ * element declares, for `Interaction`, which raycasts and fires them; other
+ * nodes take no events. A disposed object's handlers are dropped.
  *
  * **Ownership.** The host disposes only what it constructed. Objects passed
  * in as prop values, such as a shared material or a loaded texture, belong to
@@ -126,6 +131,8 @@ import * as HtmlSubscription from "effect/ui/html/HtmlSubscription"
 import * as Renderer from "effect/ui/Renderer"
 import * as THREE from "three"
 import * as FrameLoop from "./FrameLoop.ts"
+import * as Interaction from "./Interaction.ts"
+import * as PointerTargets from "./internal/pointerTargets.ts"
 import * as Three from "./Three.ts"
 import * as Viewport from "./Viewport.ts"
 
@@ -436,8 +443,10 @@ const className = (node: object): string => node.constructor.name
  *
  * Use to render components into a scene you own and draw. Provide the host
  * as `Renderer.Renderer`, and `Three.Host` with the scene, the camera and a
- * way to ask for a frame, and call `dispose` when the tree is gone. `layer`
- * does this with a frame loop and the viewport.
+ * way to ask for a frame, and call `dispose` when the tree is gone. For
+ * pointer input, give the host to `Interaction.make`, which reads the
+ * handlers its elements declare. `layer` does all this with a frame loop and
+ * the viewport.
  *
  * **Gotchas**
  *
@@ -491,6 +500,7 @@ export const makeHost = (
   let dirty = false
   /** The cameras marked with `makeDefault`, in the order they were marked. */
   const marked: Array<THREE.Camera> = []
+  const pointerTargets = PointerTargets.make()
 
   /** Marks `camera` last, or unmarks it, and reports a change of the last one. */
   const markCamera = (camera: THREE.Camera, on: boolean): void => {
@@ -849,6 +859,7 @@ export const makeHost = (
   const disposeOne = (node: object): void => {
     if (!live.delete(node)) return
     if (isCamera(node)) markCamera(node, false)
+    if (isObject3D(node)) pointerTargets.set(node, undefined)
     if (!disposable(node)) return
     const state = states.get(node)
     if (state !== undefined) restoreOwn(node, state)
@@ -1064,8 +1075,10 @@ export const makeHost = (
       const kids = stateOf(parent).kids
       return kids[kids.indexOf(node) + 1]
     },
-    // No element takes events.
-    setEvents() {},
+    // Only an object in the scene graph can be hit, so only it takes events.
+    setEvents(node, handlers, dispatch, options) {
+      if (isObject3D(node)) pointerTargets.set(node, { handlers, dispatch, options })
+    },
     elements: [vocabulary.name],
     controlled: new Set(),
     runsMounts: true,
@@ -1083,6 +1096,7 @@ export const makeHost = (
     },
     dispose
   }
+  PointerTargets.byHost.set(host, pointerTargets)
   return host
 }
 
@@ -1105,12 +1119,14 @@ export interface LayerOptions extends Pick<MakeHostOptions, "warn"> {
   readonly camera?: THREE.Camera | undefined
   /** When the frame loop draws. `"on-demand"` by default. */
   readonly mode?: FrameLoop.RenderMode | undefined
+  /** How pointer input picks its targets: the click distance and a hit filter. */
+  readonly interaction?: Interaction.Options | undefined
 }
 
 /**
  * The parts of a running scene, for whatever drives it: what draws the scene
- * from the loop's `Render` stage and sets the viewport's size, such as a
- * canvas or a test.
+ * from the loop's `Render` stage, sets the viewport's size and feeds pointer
+ * input, such as a canvas or a test.
  *
  * @stability experimental
  * @category services
@@ -1122,6 +1138,7 @@ export interface RuntimeShape {
   readonly camera: () => THREE.Camera
   readonly loop: FrameLoop.FrameLoopShape
   readonly viewport: Viewport.ViewportShape
+  readonly interaction: Interaction.InteractionShape
 }
 
 /**
@@ -1152,7 +1169,7 @@ const fitCamera = (camera: THREE.Camera, size: Viewport.Size): void => {
 /**
  * Provides the runtime around a scene, without a renderer or the DOM: a host
  * for `vocabulary`, a frame loop fed by `HtmlSubscription.AnimationFrames`,
- * the viewport, and the camera fitted to it.
+ * the viewport, the camera fitted to it, and pointer input.
  *
  * **Details**
  *
@@ -1162,7 +1179,10 @@ const fitCamera = (camera: THREE.Camera, size: Viewport.Size): void => {
  *   or else the `camera` option. A perspective camera gets the viewport's
  *   aspect when it becomes the camera and whenever the viewport changes.
  * - The viewport starts at zero size: whatever drives the scene sets it.
- * - Closing the Layer disposes what the host still owns and stops the loop.
+ * - `Interaction` raycasts from that camera against the host's elements,
+ *   with the `interaction` option. Whatever owns the surface feeds it.
+ * - Closing the Layer disposes what the host still owns, removes the
+ *   `Interaction` step and stops the loop.
  *
  * **Gotchas**
  *
@@ -1176,7 +1196,12 @@ const fitCamera = (camera: THREE.Camera, size: Viewport.Size): void => {
 export const layer = (
   options: LayerOptions
 ): Layer.Layer<
-  Renderer.Renderer | Three.Host | FrameLoop.FrameLoop | Viewport.Viewport | Runtime
+  | Renderer.Renderer
+  | Three.Host
+  | FrameLoop.FrameLoop
+  | Viewport.Viewport
+  | Interaction.Interaction
+  | Runtime
 > =>
   Layer.effectContext(
     Effect.gen(function*() {
@@ -1209,11 +1234,25 @@ export const layer = (
         ),
         (unlisten) => Effect.sync(unlisten)
       )
+      const interaction = yield* Effect.acquireRelease(
+        Effect.sync(() =>
+          Interaction.make({
+            ...options.interaction,
+            host,
+            scene,
+            camera,
+            loop,
+            viewport
+          })
+        ),
+        (interaction) => Effect.sync(interaction.close)
+      )
       return Context.make(Renderer.Renderer, { host }).pipe(
         Context.add(Three.Host, { scene, camera, invalidate }),
         Context.add(FrameLoop.FrameLoop, loop),
         Context.add(Viewport.Viewport, viewport),
-        Context.add(Runtime, { scene, camera, loop, viewport })
+        Context.add(Interaction.Interaction, interaction),
+        Context.add(Runtime, { scene, camera, loop, viewport, interaction })
       )
     })
   )

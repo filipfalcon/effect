@@ -9,6 +9,8 @@ import * as Cause from "effect/Cause"
 import * as Context from "effect/Context"
 import * as Subscription from "effect/ui/Subscription"
 import type * as View from "effect/ui/View"
+import * as Interaction from "./Interaction.ts"
+import type * as Three from "./Three.ts"
 import * as Viewport from "./Viewport.ts"
 
 /**
@@ -24,16 +26,13 @@ export interface ResizePayload {
   readonly dpr: number
 }
 
-interface Declared {
-  readonly handler: View.Handler<unknown, ResizePayload>
+interface Declared<P> {
+  readonly handler: View.Handler<unknown, P>
 }
 
-const invoke = (
-  handler: View.Handler<unknown, ResizePayload>,
-  payload: ResizePayload
-): unknown =>
+const invoke = <P>(handler: View.Handler<unknown, P>, payload: P): unknown =>
   typeof handler === "function"
-    ? (handler as (payload: ResizePayload) => unknown)(payload)
+    ? (handler as (payload: P) => unknown)(payload)
     : handler
 
 /**
@@ -65,7 +64,7 @@ const invoke = (
 export const onResize = <Msg>(
   handler: View.Handler<Msg, ResizePayload>
 ): Subscription.Subscription<Msg, Viewport.Viewport> =>
-  Subscription.direct<Declared, Msg, Viewport.Viewport>(
+  Subscription.direct<Declared<ResizePayload>, Msg, Viewport.Viewport>(
     "@effect/ui-three/resize",
     undefined,
     { handler },
@@ -89,4 +88,53 @@ export const onResize = <Msg>(
         start: () => send(viewport.size(), viewport.dpr())
       }
     }
+  )
+
+/**
+ * Sends `handler`'s message for each click that no element got: a click on
+ * empty space, or on objects without a click handler.
+ *
+ * **When to use**
+ *
+ * Use to clear a selection when the user clicks away from every object.
+ *
+ * **Gotchas**
+ *
+ * A kept child that isn't drawn, such as a hidden `h.keepAlive` tab, gets no
+ * clicks, as its objects get none.
+ *
+ * **Example** (Clearing the selection)
+ *
+ * ```ts
+ * import { ThreeSubscription } from "@effect/ui-three"
+ * import { UiSchema } from "effect/ui"
+ *
+ * const Message = UiSchema.TaggedEnum({ Cleared: {} })
+ *
+ * const subscriptions = () => [ThreeSubscription.onPointerMissed(Message.Cleared())]
+ * ```
+ *
+ * @stability experimental
+ * @category subscriptions
+ * @since 4.2.0
+ */
+export const onPointerMissed = <Msg>(
+  handler: View.Handler<Msg, Three.PointerInfo>
+): Subscription.Subscription<Msg, Interaction.Interaction> =>
+  Subscription.direct<Declared<Three.PointerInfo>, Msg, Interaction.Interaction>(
+    "@effect/ui-three/pointermissed",
+    undefined,
+    { handler },
+    (context, { drawn, emit, enter, fail }) =>
+      Context.get(context, Interaction.Interaction).onMissed((info) =>
+        enter((latest) => {
+          if (!drawn()) return
+          try {
+            const message = invoke(latest.handler, info)
+            if (message !== undefined) emit(message as Msg)
+          } catch (error) {
+            fail(Cause.die(error))
+          }
+        })
+      )
   )

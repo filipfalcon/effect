@@ -114,7 +114,10 @@ describe("core vocabulary", () => {
     expect(group.props).type.toBeCallableWith({ visible: false })
     expect(group.args).type.toBeCallableWith()
     expect(group.attach).type.toBeCallableWith("userData.group")
-    expect(group).type.toBeAssignableTo<Three.Element<"Msg", never, {}, THREE.Group, "group", []>>()
+    expect(group).type.toBeAssignableTo<Three.Element<"Msg", never, Three.PointerEvents, THREE.Group, "group", []>>()
+    expect(h.boxGeometry.args(1)).type.toBeAssignableTo<
+      Three.Element<"Msg", never, {}, THREE.BoxGeometry, "boxGeometry", any>
+    >()
   })
 
   it("rejects text children", () => {
@@ -123,8 +126,41 @@ describe("core vocabulary", () => {
     expect(h.group).type.toBeCallableWith(h.mesh, false, [h.mesh])
   })
 
-  it("takes no events", () => {
-    expect(h.mesh.on).type.not.toBeCallableWith("click", "Msg")
+  it("gives pointer events to scene-graph objects only", () => {
+    for (const name of Three.pointerEvents) {
+      expect(h.mesh.on).type.toBeCallableWith(name, "Msg")
+    }
+    expect(h.perspectiveCamera.makeDefault().on).type.toBeCallableWith("click", "Msg")
+    expect(s.spinner.on).type.toBeCallableWith("pointerdown", "Msg")
+    expect(h.mesh.on).type.not.toBeCallableWith("focus", "Msg")
+    expect(h.boxGeometry.on).type.not.toBeCallableWith("click", "Msg")
+    expect(h.meshBasicMaterial.on).type.not.toBeCallableWith("click", "Msg")
+    expect(h.fog.on).type.not.toBeCallableWith("click", "Msg")
+  })
+
+  it("types each event's payload, with a hit only where one is certain", () => {
+    expect(h.mesh.on).type.toBeCallableWith(
+      "click",
+      (payload: Three.PointerPayload) => payload.hit.instanceId === null ? "Msg" : undefined
+    )
+    expect(h.mesh.on).type.toBeCallableWith(
+      "pointerdown",
+      (payload: { readonly hit: Three.Hit }) => payload.hit.object === "" ? undefined : "Msg"
+    )
+    for (const name of ["pointermove", "pointerup", "pointercancel", "pointerleave"] as const) {
+      expect(h.mesh.on).type.not.toBeCallableWith(
+        name,
+        (payload: { readonly hit: Three.Hit }) => payload.hit.object === "" ? undefined : "Msg"
+      )
+      expect(h.mesh.on).type.toBeCallableWith(
+        name,
+        (payload: Three.PointerMovePayload) => payload.hit === null ? undefined : "Msg"
+      )
+    }
+    expect(h.mesh.on).type.toBeCallableWith(
+      "wheel",
+      (payload: Three.WheelPayload) => payload.deltaY > 0 ? "Msg" : undefined
+    )
   })
 
   it("offers makeDefault on cameras only", () => {
@@ -132,14 +168,14 @@ describe("core vocabulary", () => {
       Three.Element<
         "Msg",
         never,
-        {},
+        Three.PointerEvents,
         THREE.PerspectiveCamera,
         "perspectiveCamera",
         ConstructorParameters<typeof THREE.PerspectiveCamera>
       >
     >()
     expect(h.orthographicCamera.props({ zoom: 2 }).makeDefault(false)).type.toBeAssignableTo<
-      Three.Element<"Msg", never, {}, THREE.OrthographicCamera, "orthographicCamera", any>
+      Three.Element<"Msg", never, Three.PointerEvents, THREE.OrthographicCamera, "orthographicCamera", any>
     >()
     expect(h.perspectiveCamera.makeDefault).type.toBeCallableWith()
     expect(h.mesh.makeDefault).type.not.toBeCallableWith()

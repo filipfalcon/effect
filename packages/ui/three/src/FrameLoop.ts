@@ -7,10 +7,11 @@
  * motion.
  *
  * **Stages.** Steps run in stages, ordered by their `before` and `after`
- * constraints, and by `order` within a stage. `Update` runs first and
- * `Render` last; `Render` runs only on frames that should draw. A stage's
- * `run` callback decides how often its steps run in a frame, which is how a
- * fixed-timestep physics stage runs them several times or not at all.
+ * constraints, and by `order` within a stage. `Input` runs first, then
+ * `Update`, and `Render` last; `Render` runs only on frames that should
+ * draw. A stage's `run` callback decides how often its steps run in a frame,
+ * which is how a fixed-timestep physics stage runs them several times or not
+ * at all.
  *
  * **Frames** come from `HtmlSubscription.AnimationFrames`, which the browser
  * host provides and `TestAnimationFrames` fires in tests. The loop listens
@@ -126,6 +127,16 @@ export const stage = (
 export const Update: Stage = stage("update")
 
 /**
+ * The stage where input is read, before `Update`: coalesced pointer moves,
+ * for one.
+ *
+ * @stability experimental
+ * @category constants
+ * @since 4.2.0
+ */
+export const Input: Stage = stage("input", { before: [Update] })
+
+/**
  * The stage where the scene is drawn. It runs only on frames that should
  * draw.
  *
@@ -169,6 +180,11 @@ export interface FrameLoopShape {
   readonly add: (step: Step, options?: StepOptions | undefined) => () => void
   /** Asks for the next frame to be drawn. */
   readonly invalidate: () => void
+  /**
+   * Asks for the next frame without drawing it, so its steps run: a
+   * coalesced pointer move waiting in `Input`, for one.
+   */
+  readonly request: () => void
   /**
    * Runs one frame with `delta` in seconds and returns whether it drew. The
    * frame source calls it; manual mode and tests call it directly.
@@ -268,7 +284,7 @@ export const make = (options?: MakeOptions | undefined): FrameLoopShape => {
   const mode: RenderMode = options?.mode ?? "on-demand"
   const frames = options?.frames
 
-  let stages: Array<Stage> = sortStages([Update, Render])
+  let stages: Array<Stage> = sortStages([Input, Update, Render])
   let byStage: Array<Array<Entry>> = stages.map(() => [])
   let pending: Array<Entry> = []
   let removedSome = false
@@ -276,6 +292,7 @@ export const make = (options?: MakeOptions | undefined): FrameLoopShape => {
   let seq = 0
 
   let invalidated = true
+  let requested = false
   let elapsed = 0
 
   const frame = {
@@ -291,7 +308,8 @@ export const make = (options?: MakeOptions | undefined): FrameLoopShape => {
 
   const needsFrames = () =>
     frames !== undefined && mode !== "manual" &&
-    (mode === "always" || invalidated || autoCount > 0 || pending.length > 0)
+    (mode === "always" || invalidated || requested || autoCount > 0 ||
+      pending.length > 0)
 
   const stop = () => {
     if (unlisten === undefined) return
@@ -376,6 +394,7 @@ export const make = (options?: MakeOptions | undefined): FrameLoopShape => {
   }
 
   const advance = (delta: number): boolean => {
+    requested = false
     settle()
     elapsed += delta
     frame.elapsed = elapsed
@@ -415,6 +434,10 @@ export const make = (options?: MakeOptions | undefined): FrameLoopShape => {
     add,
     invalidate() {
       invalidated = true
+      wake()
+    },
+    request() {
+      requested = true
       wake()
     },
     advance,

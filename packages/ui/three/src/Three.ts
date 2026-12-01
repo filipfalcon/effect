@@ -291,6 +291,198 @@ export type AttachPath =
   | (string & {})
 
 /**
+ * A 2D vector as plain data.
+ *
+ * @stability experimental
+ * @category events
+ * @since 4.2.0
+ */
+export interface Vec2 {
+  readonly x: number
+  readonly y: number
+}
+
+/**
+ * A 3D vector as plain data.
+ *
+ * @stability experimental
+ * @category events
+ * @since 4.2.0
+ */
+export interface Vec3 {
+  readonly x: number
+  readonly y: number
+  readonly z: number
+}
+
+/**
+ * A ray in world space.
+ *
+ * @stability experimental
+ * @category events
+ * @since 4.2.0
+ */
+export interface Ray {
+  readonly origin: Vec3
+  readonly direction: Vec3
+}
+
+/**
+ * Where a pointer's ray hit an object.
+ *
+ * @stability experimental
+ * @category events
+ * @since 4.2.0
+ */
+export interface Hit {
+  /** Where the ray hit, in world space. */
+  readonly point: Vec3
+  readonly distance: number
+  /** The face's normal in world space, when a face was hit. */
+  readonly normal: Vec3 | null
+  /** The texture coordinates at the hit, if the geometry has them. */
+  readonly uv: Vec2 | null
+  /** The index of the face hit, for a mesh. */
+  readonly faceIndex: number | null
+  /** The index of the instance hit, for an `InstancedMesh`. */
+  readonly instanceId: number | null
+  /** The `name` of the object hit, which may be a descendant of the element. */
+  readonly object: string
+}
+
+/**
+ * The kind of device behind a pointer.
+ *
+ * @stability experimental
+ * @category events
+ * @since 4.2.0
+ */
+export type PointerType = "mouse" | "touch" | "pen" | ""
+
+/**
+ * What every pointer event reports, with the field names `Html` uses.
+ * Payloads are plain data, so they log and replay as they are; which object
+ * was hit is known to the handler that was put on it.
+ *
+ * @stability experimental
+ * @category events
+ * @since 4.2.0
+ */
+export interface PointerInfo {
+  readonly pointerId: number
+  readonly pointerType: PointerType
+  /** The button that changed: 0 main, 1 middle, 2 secondary. */
+  readonly button: number
+  /** The buttons held, as a bit mask. */
+  readonly buttons: number
+  readonly shift: boolean
+  readonly ctrl: boolean
+  readonly alt: boolean
+  readonly meta: boolean
+  /** Where the pointer is, in normalized device coordinates. */
+  readonly ndc: Vec2
+  /** The pointer's ray, to project a drag onto a plane. */
+  readonly ray: Ray
+}
+
+/**
+ * An event on the object the pointer is over.
+ *
+ * @stability experimental
+ * @category events
+ * @since 4.2.0
+ */
+export interface PointerPayload extends PointerInfo {
+  readonly hit: Hit
+}
+
+/**
+ * An event that may come while the pointer is over nothing: a move, release
+ * or cancel of a pointer the element captured, or a leave.
+ *
+ * @stability experimental
+ * @category events
+ * @since 4.2.0
+ */
+export interface PointerMovePayload extends PointerInfo {
+  readonly hit: Hit | null
+}
+
+/**
+ * A wheel event on the object the pointer is over.
+ *
+ * @stability experimental
+ * @category events
+ * @since 4.2.0
+ */
+export interface WheelPayload extends PointerPayload {
+  readonly deltaX: number
+  readonly deltaY: number
+  readonly deltaZ: number
+}
+
+/**
+ * The pointer events an object takes, with their payloads.
+ *
+ * @stability experimental
+ * @category events
+ * @since 4.2.0
+ */
+export interface PointerEvents {
+  /** A press and release on the element without moving further than a few pixels. */
+  readonly click: PointerPayload
+  readonly dblclick: PointerPayload
+  readonly contextmenu: PointerPayload
+  /** Handling it captures the pointer: moves and the release come here until then. */
+  readonly pointerdown: PointerPayload
+  readonly pointerup: PointerMovePayload
+  /**
+   * The platform took a captured pointer over, such as for a touch pan: the
+   * press ends without a release. Only the element holding it gets this.
+   */
+  readonly pointercancel: PointerMovePayload
+  readonly pointermove: PointerMovePayload
+  readonly pointerenter: PointerPayload
+  readonly pointerleave: PointerMovePayload
+  readonly wheel: WheelPayload
+}
+
+/**
+ * The name of a pointer event.
+ *
+ * @stability experimental
+ * @category events
+ * @since 4.2.0
+ */
+export type PointerEventName = keyof PointerEvents
+
+/**
+ * Every pointer event name.
+ *
+ * @stability experimental
+ * @category events
+ * @since 4.2.0
+ */
+export const pointerEvents: ReadonlyArray<PointerEventName> = [
+  "click",
+  "dblclick",
+  "contextmenu",
+  "pointerdown",
+  "pointerup",
+  "pointercancel",
+  "pointermove",
+  "pointerenter",
+  "pointerleave",
+  "wheel"
+]
+
+/**
+ * The events a node of type `N` takes: pointer events for an object in the
+ * scene graph, which a ray can hit, and none for anything else.
+ */
+type EventsOf<N> = N extends THREE.Object3D ? PointerEvents : {}
+
+/**
  * One child argument of a Three.js element: elements, child components,
  * slots and element builders. Strings and `View.Text` are rejected at compile
  * time and runtime, since a scene holds no text.
@@ -482,7 +674,8 @@ export interface Element<
 }
 
 /**
- * The tags of catalog `C`.
+ * The tags of catalog `C`. A tag whose class is an `Object3D` takes the
+ * pointer events in `PointerEvents`; any other takes none.
  *
  * @stability experimental
  * @category vocabulary
@@ -493,7 +686,7 @@ export type Tags<C extends Catalog, Msg> = {
     Element<
       Msg,
       never,
-      {},
+      EventsOf<NodeOf<C, K>>,
       NodeOf<C, K>,
       K,
       ConstructorParameters<C[K]>

@@ -1,5 +1,5 @@
 import { FrameLoop, Three, ThreeSubscription } from "@effect/ui-three"
-import type { Viewport } from "@effect/ui-three"
+import type { Interaction, Viewport } from "@effect/ui-three"
 import { ThreeTest } from "@effect/ui-three/testing"
 import type { Scope } from "effect"
 import { Effect, Schema } from "effect"
@@ -44,12 +44,23 @@ describe("ThreeSubscription.onResize", () => {
   })
 })
 
+describe("ThreeSubscription.onPointerMissed", () => {
+  it("requires pointer input", () => {
+    expect(ThreeSubscription.onPointerMissed(({ ndc }) => ndc.x)).type.toBe<
+      Subscription.Subscription<number, Interaction.Interaction>
+    >()
+  })
+})
+
 describe("ThreeTest.mount", () => {
-  it("provides what steps and the viewport require", () => {
+  it("provides what steps, the viewport and pointer input require", () => {
     const Resized = Three.component({ name: "Resized", model: Schema.Number, message: Schema.Number }).make({
       init: () => 0,
       update: (_, width) => width,
-      subscriptions: () => [ThreeSubscription.onResize(({ width }) => width)],
+      subscriptions: () => [
+        ThreeSubscription.onResize(({ width }) => width),
+        ThreeSubscription.onPointerMissed(({ ndc }) => ndc.x)
+      ],
       view: (h) => h.mesh.onMount(Spin({ speed: 1 }))
     })
     expect(ThreeTest.mount(Resized, {})).type.toBe<

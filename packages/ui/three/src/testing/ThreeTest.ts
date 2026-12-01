@@ -1,6 +1,7 @@
 /**
  * A test harness that mounts a Three.js component on `ThreeHost.layer`, with
- * no renderer and no DOM, and animation frames of its own to fire.
+ * no renderer and no DOM, animation frames of its own to fire, and pointer
+ * steps against a real raycast.
  *
  * **Example** (Checking what a frame step did)
  *
@@ -50,9 +51,11 @@ import * as Renderer from "effect/ui/Renderer"
 import type * as View from "effect/ui/View"
 import type * as THREE from "three"
 import type * as FrameLoop from "../FrameLoop.ts"
+import type * as Interaction from "../Interaction.ts"
 import * as Three from "../Three.ts"
 import * as ThreeHost from "../ThreeHost.ts"
 import type * as Viewport from "../Viewport.ts"
+import * as ThreePointer from "./ThreePointer.ts"
 
 type IsCore<V> = [V] extends [never] ? true
   : [V] extends [Three.Elements<Three.Core>] ? [Three.Elements<Three.Core>] extends [V] ? true
@@ -85,7 +88,7 @@ type VocabularyOption<V extends View.Elements> = IsCore<V> extends true ? {
  */
 export type TestOptions<V extends View.Elements, Events = unknown> =
   & VocabularyOption<V>
-  & Pick<ThreeHost.LayerOptions, "scene" | "camera" | "mode" | "warn">
+  & Pick<ThreeHost.LayerOptions, "scene" | "camera" | "mode" | "warn" | "interaction">
   & {
     /** The viewport's size in CSS pixels. 800 by 800 by default. */
     readonly size?: Viewport.Size | undefined
@@ -114,6 +117,8 @@ export interface MountedApp<out Model, in Msg, in Props = never> {
   readonly host: Renderer.Host<object>
   readonly loop: FrameLoop.FrameLoopShape
   readonly viewport: Viewport.ViewportShape
+  /** Pointer steps against a real raycast. */
+  readonly pointer: ThreePointer.ThreePointer
   /** Lets renders and mounts started by the last input run. */
   readonly settle: Effect.Effect<void>
   /** Fires an animation frame `ms` after the last, 16 by default, and settles. */
@@ -139,6 +144,7 @@ const settle: Effect.Effect<void> = Effect.andThen(
  * **Details**
  *
  * Frames come only from `frame`, so the loop runs no steps on its own.
+ * Pointer input comes from `pointer`.
  *
  * **Gotchas**
  *
@@ -167,7 +173,11 @@ export const mount = <
 ): Effect.Effect<
   MountedApp<Model, Msg, Props>,
   never,
-  Exclude<R | RP, Three.Host | FrameLoop.FrameLoop | Viewport.Viewport | ThreeHost.Runtime> | Scope.Scope
+  | Exclude<
+    R | RP,
+    Three.Host | FrameLoop.FrameLoop | Viewport.Viewport | Interaction.Interaction | ThreeHost.Runtime
+  >
+  | Scope.Scope
 > =>
   Effect.gen(function*() {
     const frames = TestAnimationFrames.make()
@@ -178,10 +188,12 @@ export const mount = <
         scene: options?.scene,
         camera: options?.camera,
         mode: options?.mode,
-        warn: options?.warn
+        warn: options?.warn,
+        interaction: options?.interaction
       })
     ).pipe(Effect.provideService(HtmlSubscription.AnimationFrames, frames))
-    const { camera, loop, scene, viewport } = Context.get(context, ThreeHost.Runtime)
+    const runtime = Context.get(context, ThreeHost.Runtime)
+    const { camera, loop, scene, viewport } = runtime
     viewport.set(options?.size ?? { width: 800, height: 800 })
     const root = yield* Effect.provideContext(
       Renderer.mount(component as any, props as any, scene, {
@@ -199,6 +211,7 @@ export const mount = <
       host: Context.get(context, Renderer.Renderer).host,
       loop,
       viewport,
+      pointer: ThreePointer.make(runtime),
       settle,
       frame: (ms = 16) => Effect.andThen(Effect.sync(() => frames.fire(ms)), settle)
     }

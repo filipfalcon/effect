@@ -12,8 +12,9 @@ Three.js vocabulary and scene host for building 3D scenes with `effect/ui`. You 
 - `ThreeHost`: `makeHost`, the `Renderer.Host` that renders a tree into a Three.js scene, and `layer`, the runtime around it
 - `FrameLoop`: per-frame steps in stages, render modes, and `FrameLoop.step`
 - `Viewport`: the size and pixel ratio of the surface a scene draws to
-- `ThreeSubscription`: `onResize`
-- `@effect/ui-three/testing`: `ThreeTest`, which mounts a scene with no renderer and no DOM, with frames to fire
+- `Interaction`: pointer input without the DOM: raycasting, hover, capture and clicks
+- `ThreeSubscription`: `onResize` and `onPointerMissed`
+- `@effect/ui-three/testing`: `ThreeTest`, which mounts a scene with no renderer and no DOM, with frames to fire, and `ThreePointer`, pointer steps against a real raycast
 
 ## A scene
 
@@ -36,6 +37,7 @@ export const Cubes = Three.component({
         h.mesh
           .key(String(id))
           .props({ name: `cube-${id}`, position: [id * 1.6, 0, 0] })
+          .on("click", id)
           .children(
             h.boxGeometry.args(1, 1, 1),
             h.meshStandardMaterial.prop("color", selected === id ? "hotpink" : "royalblue")
@@ -49,7 +51,7 @@ export const Cubes = Three.component({
 - A material or geometry child is assigned to its parent's `material` or `geometry`. `.attach(path)` assigns any child to a property path instead, such as `h.fog.attach("fog")` at the root. When several children hold one path, the last of them in order shows; what the path held comes back when the last of them leaves.
 - A prop that goes away restores what its target held before. Identical values are skipped, so a fresh `[x, y, z]` on every render costs nothing.
 - `makeDefault()` on a camera makes it the one the scene is viewed through. When several are marked, the one marked last is the camera, until it is unmarked with `makeDefault(false)` or disposed.
-- Elements take no text and no events.
+- Elements take no text. Objects in the scene graph take pointer events with `on`, such as `click` above: see [Pointer input](#pointer-input).
 - The host disposes only what it constructed, never an object passed in as a prop value.
 
 ## The host
@@ -78,11 +80,11 @@ export const mounted = Effect.gen(function*() {
 
 The host keeps a logical tree beside the scene graph, since materials and geometries are assigned to a property of their parent rather than parented. It calls `invalidate` once at the end of each flush that changed the scene, and `dispose` disposes what it still owns. It reports the camera marked with `makeDefault` to the `onCameraChange` option. What it can't do as asked, such as a path that doesn't resolve, goes to the `warn` option, `console.warn` by default.
 
-`ThreeHost.layer` does all of this for you, and runs the scene over time.
+For pointer input, give the host to `Interaction.make`, which reads the handlers its elements declare. `ThreeHost.layer` does all of this for you, and runs the scene over time.
 
 ## The runtime
 
-`ThreeHost.layer({ vocabulary })` provides what runs a scene over time: the host, a frame loop fed by `HtmlSubscription.AnimationFrames`, the viewport, and the camera, along with `Renderer.Renderer` and `Three.Host`. It uses no renderer and no DOM: whatever draws the scene, such as a canvas, reads the parts from the `ThreeHost.Runtime` service, draws on the loop's `FrameLoop.Render` stage, and sets the viewport's size.
+`ThreeHost.layer({ vocabulary })` provides what runs a scene over time: the host, a frame loop fed by `HtmlSubscription.AnimationFrames`, the viewport, the camera, and pointer input, along with `Renderer.Renderer` and `Three.Host`. It uses no renderer and no DOM: whatever draws the scene, such as a canvas, reads the parts from the `ThreeHost.Runtime` service, draws on the loop's `FrameLoop.Render` stage, sets the viewport's size, and feeds pointer input to `interaction`.
 
 - The camera is the one marked with `makeDefault`, or else the `camera` option, by default a perspective camera 8 units in front of the origin. A perspective camera gets the viewport's aspect when it becomes the camera and whenever the viewport changes.
 - The host asks the loop for a frame after each flush that changed the scene, and so does a change of the viewport.
@@ -122,6 +124,17 @@ export const Turntable = Three.component({
 - The loop listens for frames only while it needs them, so an idle scene schedules none.
 - A step that throws is removed, and the component that rendered its mount fails.
 
+## Pointer input
+
+`Interaction` raycasts pointer input against the objects with pointer handlers. It uses no DOM: whatever owns the surface feeds it positions in normalized device coordinates, or rays for XR controllers. The innermost element with a handler gets an event, and only that one, as everywhere in `effect/ui`. The nearest hit decides: the event goes to the first element with a handler for it on the way up from the nearest hit, or to no one.
+
+- Events: `click`, `dblclick`, `contextmenu`, `pointerdown`, `pointerup`, `pointercancel`, `pointermove`, `pointerenter`, `pointerleave`, and `wheel`, with `preventDefault` as in `Html`. Only objects in the scene graph take them, not materials or geometries.
+- A click counts when the pointer went down and up on the same element and moved at most 8 pixels, or the `clickDistance` of the layer's `interaction` option. `ThreeSubscription.onPointerMissed` gets the clicks no element got.
+- The element that takes a `pointerdown` gets that pointer's moves and its `pointerup` until release, or a `pointercancel` when the platform takes the pointer over.
+- Payloads are plain data with `Html`'s field names, plus `ndc`, the `ray`, and a `hit` with the point, distance, normal, uv, face, and instance.
+- Moves raycast at most once per frame, in the loop's `FrameLoop.Input` stage, and not at all while no element listens for moves or hover. Hover is checked again on each frame, since objects may move under a still pointer.
+- A subtree `h.keepAlive` parks out of the scene can't be hit, and a kept child that isn't drawn gets no missed clicks.
+
 ## Custom classes
 
 `Three.make` makes a vocabulary from any catalog, shaped like the `Three` module, with its own `component` and `ref`. Spread `Three.core` and add classes from `three/addons` or your own, or list only the classes the app uses. There is no global registry, so two vocabularies don't interfere. Give the host the same vocabulary: every Three.js vocabulary shares one host marker, so the types can't catch a mismatch, and the host throws `Unknown Three.js tag` for a tag its catalog lacks.
@@ -148,7 +161,7 @@ A tag may not use a name `h` already has, such as `keepAlive` or `lazy`. A `text
 
 ## Testing
 
-`ThreeTest.mount` mounts a component on `ThreeHost.layer`, with no renderer and no DOM, and gives back the root, the scene, the camera, the host, the loop, the viewport, `settle`, and `frame`, which fires an animation frame:
+`ThreeTest.mount` mounts a component on `ThreeHost.layer`, with no renderer and no DOM, and gives back the root, the scene, the camera, the host, the loop, the viewport, `pointer`, `settle`, and `frame`, which fires an animation frame:
 
 ```ts
 export const cubes = Effect.gen(function*() {
@@ -164,6 +177,20 @@ export const turned = Effect.gen(function*() {
 ```
 
 The viewport is 800 by 800 unless the `size` option says otherwise, and frames come only from `frame`.
+
+`pointer` drives the pointer through a real raycast. It finds an object by name, aims at the middle of its bounds, and fails when nothing interactive is there, when another object covers it, or, for a click, when no element gets it:
+
+```ts
+export const picked = Effect.gen(function*() {
+  const app = yield* ThreeTest.mount(Cubes, { count: 3 })
+  app.pointer.click("cube-2")
+  yield* app.settle
+  return app.root.model() // 2
+}).pipe(Effect.scoped)
+```
+
+- `click(name)` presses, releases and clicks over `name`; `hover(name)` moves the pointer over it, `leave()` off the surface, and `drag(name, to)` presses over it, moves to `to` and releases there.
+- `find(name)` and `ndcOf(name)` give the object and where it is on screen; `send(input)` sends any pointer input as it is and returns whether an element got it.
 
 A component of a vocabulary made with `Three.make` is mounted with that vocabulary, which `ThreeTest` checks against the component: `ThreeTest.mount(Spinning, {}, { vocabulary: Scene })`.
 

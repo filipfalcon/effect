@@ -40,8 +40,10 @@ describe("FrameLoop", () => {
       loop.add(record(log, "update-late"), { order: 1 })
       loop.add(record(log, "update-early"), { order: -1 })
       loop.add(record(log, "update"))
+      loop.add(record(log, "input"), { stage: FrameLoop.Input })
       loop.advance(0.016)
       assert.deepStrictEqual(log, [
+        "input",
         "update-early",
         "update",
         "update-late",
@@ -257,6 +259,23 @@ describe("FrameLoop", () => {
       frames.fire(16)
       assert.isFalse(frames.listening())
       assert.strictEqual(ran, 5)
+      loop.close()
+    })
+
+    it("runs the steps of a requested frame without drawing it", () => {
+      const frames = watchedFrames()
+      const loop = FrameLoop.make({ frames })
+      let ran = 0
+      let drawn = 0
+      loop.add(() => ran++, { stage: FrameLoop.Input, invalidate: "never" })
+      loop.add(() => drawn++, { stage: FrameLoop.Render, invalidate: "never" })
+      frames.fire(16)
+      assert.isFalse(frames.listening())
+      loop.request()
+      assert.isTrue(frames.listening())
+      frames.fire(16)
+      assert.deepStrictEqual([ran, drawn], [2, 1])
+      assert.isFalse(frames.listening())
       loop.close()
     })
 

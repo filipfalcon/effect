@@ -17,6 +17,12 @@ export * as FrameLoop from "./FrameLoop.ts"
  * @stability experimental
  * @since 4.2.0
  */
+export * as Interaction from "./Interaction.ts"
+
+/**
+ * @stability experimental
+ * @since 4.2.0
+ */
 export * as Three from "./Three.ts"
 
 /**
