@@ -3,10 +3,11 @@
  * ownership and the end of a flush. Each test drives a `Stage` component
  * through views given as steps, and checks the Three.js objects.
  */
-import { Three, ThreeHost } from "@effect/ui-three"
+import { FrameLoop, Three, ThreeHost } from "@effect/ui-three"
 import { ThreeTest } from "@effect/ui-three/testing"
 import { assert, describe, it } from "@effect/vitest"
-import { Effect, Schema } from "effect"
+import { Context, Effect, Schema } from "effect"
+import { Renderer } from "effect/ui"
 import type * as View from "effect/ui/View"
 import * as THREE from "three"
 import { vi } from "vitest"
@@ -30,15 +31,40 @@ const setup = Effect.fnUntraced(function*(
   steps: ReadonlyArray<Step>,
   warn?: (message: string) => void
 ) {
-  let invalidated = 0
-  const invalidate = () => {
-    invalidated++
-  }
-  const { root, scene, settle } = yield* ThreeTest.mount(stage(steps), {}, { invalidate, warn })
-  const go = (step: number) => Effect.andThen(Effect.sync(() => root.send(step)), settle)
+  const { frame, loop, root, scene, settle } = yield* ThreeTest.mount(stage(steps), {}, { warn })
+  // The host invalidates the loop at the end of a flush that changed the
+  // scene, and a frame then draws.
+  let draws = 0
+  loop.add(() => {
+    draws++
+  }, { stage: FrameLoop.Render, invalidate: "never" })
+  yield* frame()
+  const go = (step: number) => Effect.sync(() => root.send(step)).pipe(Effect.andThen(settle), Effect.andThen(frame()))
   const top = () => scene.children[0]!
   const names = (object: THREE.Object3D) => object.children.map((child) => child.name)
-  return { scene, go, top, names, invalidations: () => invalidated }
+  return { scene, go, top, names, draws: () => draws }
+})
+
+const tick = Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, 0)))
+
+/**
+ * Mounts `App` on a fresh scene with `host` itself, rather than through
+ * `ThreeTest`, and disposes the host when the Scope closes.
+ */
+const mountOn = Effect.fnUntraced(function*(
+  host: ReturnType<typeof ThreeHost.makeHost>,
+  App: ReturnType<typeof stage>
+) {
+  const scene = new THREE.Scene()
+  const camera = new THREE.PerspectiveCamera()
+  yield* Effect.addFinalizer(() => Effect.sync(host.dispose))
+  return yield* Renderer.mount(App, {}, scene, { head: false }).pipe(
+    Effect.provideContext(
+      Context.make(Renderer.Renderer, { host }).pipe(
+        Context.add(Three.Host, { scene, camera: () => camera, invalidate: () => {} })
+      )
+    )
+  )
 })
 
 const onDispose = (object: { addEventListener: (...args: any) => void }) => {
@@ -312,12 +338,12 @@ describe("ThreeHost", () => {
     it.effect("skips values identical to the last ones, fresh arrays included", () =>
       Effect.gen(function*() {
         const view: Step = (h) => h.group(h.mesh.props({ position: [1, 2, 3], visible: true }))
-        const { go, invalidations, top } = yield* setup([view, view])
+        const { draws, go, top } = yield* setup([view, view])
         const set = vi.spyOn(top().children[0]!.position, "set")
-        const before = invalidations()
+        const before = draws()
         yield* go(1)
         assert.strictEqual(set.mock.calls.length, 0)
-        assert.strictEqual(invalidations(), before)
+        assert.strictEqual(draws(), before)
       }))
 
     it.effect("compares value objects by equals", () =>
@@ -329,13 +355,13 @@ describe("ThreeHost", () => {
               rotation: new THREE.Euler(0, 1, 0, order)
             }).children(h.meshStandardMaterial.props({ color: new THREE.Color("red") }))
           )
-        const { go, invalidations, top } = yield* setup([view("XYZ"), view("XYZ"), view("ZYX")])
+        const { draws, go, top } = yield* setup([view("XYZ"), view("XYZ"), view("ZYX")])
         const mesh = top().children[0] as THREE.Mesh
-        const before = invalidations()
+        const before = draws()
         yield* go(1)
-        assert.strictEqual(invalidations(), before)
+        assert.strictEqual(draws(), before)
         yield* go(2)
-        assert.strictEqual(invalidations(), before + 1)
+        assert.strictEqual(draws(), before + 1)
         assert.strictEqual(mesh.rotation.order, "ZYX")
       }))
 
@@ -941,24 +967,67 @@ describe("ThreeHost", () => {
       }))
   })
 
+  describe("camera", () => {
+    it.effect("reports the camera marked last to onCameraChange, until it is disposed", () =>
+      Effect.gen(function*() {
+        const changes: Array<string | undefined> = []
+        const host = ThreeHost.makeHost(Three, {
+          onCameraChange: (camera) => changes.push(camera?.name)
+        })
+        const App = stage([
+          (h) =>
+            h.group(
+              h.perspectiveCamera.props({ name: "a" }).makeDefault(),
+              h.orthographicCamera.props({ name: "b" }).makeDefault()
+            )
+        ])
+        yield* Effect.scoped(Effect.gen(function*() {
+          yield* mountOn(host, App)
+          assert.deepStrictEqual(changes, ["a", "b"])
+        }))
+        assert.deepStrictEqual(changes, ["a", "b", undefined])
+      }))
+  })
+
   describe("commit", () => {
     it.effect("invalidates once per flush that changed the scene, and not otherwise", () =>
       Effect.gen(function*() {
+        let invalidations = 0
+        const host = ThreeHost.makeHost(Three, {
+          invalidate: () => {
+            invalidations++
+          }
+        })
         const still: Step = (h) => h.group(h.mesh.props({ position: [1, 0, 0] }))
-        const { go, invalidations } = yield* setup([
-          still,
-          still,
-          (h) =>
-            h.group(
-              h.mesh.props({ position: [2, 0, 0], scale: 3, visible: false })
-            )
+        const root = yield* mountOn(
+          host,
+          stage([
+            still,
+            still,
+            (h) => h.group(h.mesh.props({ position: [2, 0, 0], scale: 3, visible: false }))
+          ])
+        )
+        assert.strictEqual(invalidations, 1)
+        root.send(1)
+        yield* tick
+        assert.strictEqual(invalidations, 1)
+        root.send(2)
+        yield* tick
+        assert.strictEqual(invalidations, 2)
+      }))
+
+    it.effect("draws after a flush that changed the scene", () =>
+      Effect.gen(function*() {
+        const { draws, go } = yield* setup([
+          (h) => h.group(h.mesh.props({ position: [1, 0, 0] })),
+          (h) => h.group(h.mesh.props({ position: [1, 0, 0] })),
+          (h) => h.group(h.mesh.props({ position: [2, 0, 0] }))
         ])
-        const start = invalidations()
-        assert.isAbove(start, 0)
+        assert.strictEqual(draws(), 1)
         yield* go(1)
-        assert.strictEqual(invalidations(), start)
+        assert.strictEqual(draws(), 1)
         yield* go(2)
-        assert.strictEqual(invalidations(), start + 1)
+        assert.strictEqual(draws(), 2)
       }))
   })
 
@@ -982,15 +1051,15 @@ describe("ThreeHost", () => {
             h.instancedMesh.args(undefined, undefined, count),
             h.lineBasicMaterial(h.group)
           )
-        const { go, invalidations } = yield* setup(
+        const { draws, go } = yield* setup(
           [view(1), view(2), view(3)],
           (message) => messages.push(message)
         )
-        const before = invalidations()
+        const before = draws()
         yield* go(1)
         yield* go(2)
         // Nothing that changed resolved, so nothing changed.
-        assert.strictEqual(invalidations(), before)
+        assert.strictEqual(draws(), before)
         assert.deepStrictEqual([...messages].sort(), [
           "Three.js: Fog isn't an Object3D and has no attach path, so it isn't added to Mesh",
           "Three.js: Group has no attach path, and LineBasicMaterial isn't an Object3D to add it to",

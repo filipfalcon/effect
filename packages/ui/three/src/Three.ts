@@ -405,6 +405,32 @@ export class Element<
   }
 
   /**
+   * Marks a camera as the one the scene is viewed through, the
+   * `Three.Host`'s `camera()`, until it is unmarked with `false` or
+   * disposed.
+   *
+   * **Details**
+   *
+   * When several cameras are marked, the one marked last is the camera, and
+   * the one marked before it is again once it is unmarked or disposed.
+   *
+   * @since 4.2.0
+   */
+  makeDefault<N extends THREE.Camera>(
+    this: Element<Msg, R, E, N, Tag, Args>,
+    value: boolean = true
+  ): Element<Msg, R, E, N, Tag, Args> {
+    return (this as View.ElementBuilder<Msg, R, E, N, Tag>).prop("makeDefault", value) as Element<
+      Msg,
+      R,
+      E,
+      N,
+      Tag,
+      Args
+    >
+  }
+
+  /**
    * Adds children after the ones the builder holds. Text is rejected, since
    * a scene holds none.
    *
@@ -477,8 +503,9 @@ export type Tags<C extends Catalog, Msg> = {
 
 /**
  * Service for the imperative side of a mounted Three.js tree: the scene it
- * renders into, and a way to ask for a frame. It is also the marker service
- * that `Renderer.mount` requires for every Three.js vocabulary.
+ * renders into, the camera it is viewed through, and a way to ask for a
+ * frame. It is also the marker service that `Renderer.mount` requires for
+ * every Three.js vocabulary.
  *
  * @stability experimental
  * @category services
@@ -486,6 +513,8 @@ export type Tags<C extends Catalog, Msg> = {
  */
 export class Host extends Context.Service<Host, {
   readonly scene: THREE.Scene
+  /** The camera marked with `makeDefault`, or else the one the scene starts with. */
+  readonly camera: () => THREE.Camera
   readonly invalidate: () => void
 }>()(
   "@effect/ui-three/Three/Host"

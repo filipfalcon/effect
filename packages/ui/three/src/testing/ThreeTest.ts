@@ -1,13 +1,23 @@
 /**
- * A test harness that mounts a Three.js component on a host over a fresh
- * scene, with no renderer and no DOM.
+ * A test harness that mounts a Three.js component on `ThreeHost.layer`, with
+ * no renderer and no DOM, and animation frames of its own to fire.
  *
- * **Example** (Checking the scene graph a view builds)
+ * **Example** (Checking what a frame step did)
  *
  * ```ts
- * import { Three } from "@effect/ui-three"
+ * import { FrameLoop, Three } from "@effect/ui-three"
  * import { ThreeTest } from "@effect/ui-three/testing"
  * import { Effect, Schema } from "effect"
+ * import type * as THREE from "three"
+ *
+ * const Spin = FrameLoop.step(
+ *   "Spin",
+ *   { args: {} },
+ *   (node: THREE.Object3D) =>
+ *     Effect.succeed((frame: FrameLoop.Frame) => {
+ *       node.rotation.y += frame.delta
+ *     })
+ * )
  *
  * const Cube = Three.component({
  *   name: "Cube",
@@ -16,12 +26,13 @@
  * }).make({
  *   init: () => null,
  *   update: (model) => model,
- *   view: (h) => h.mesh.props({ name: "cube", position: [2, 0, 0] })
+ *   view: (h) => h.mesh.props({ name: "cube" }).onMount(Spin())
  * })
  *
- * export const cubeX = Effect.gen(function*() {
+ * export const angle = Effect.gen(function*() {
  *   const app = yield* ThreeTest.mount(Cube, {})
- *   return app.scene.getObjectByName("cube")?.position.x // 2
+ *   yield* app.frame(500)
+ *   return app.scene.getObjectByName("cube")?.rotation.y // 0.5
  * }).pipe(Effect.scoped)
  * ```
  *
@@ -30,13 +41,18 @@
  */
 import * as Context from "effect/Context"
 import * as Effect from "effect/Effect"
+import * as Layer from "effect/Layer"
 import type * as Scope from "effect/Scope"
 import type * as Component from "effect/ui/Component"
+import * as HtmlSubscription from "effect/ui/html/HtmlSubscription"
+import * as TestAnimationFrames from "effect/ui/html/testing/TestAnimationFrames"
 import * as Renderer from "effect/ui/Renderer"
 import type * as View from "effect/ui/View"
-import * as THREE from "three"
+import type * as THREE from "three"
+import type * as FrameLoop from "../FrameLoop.ts"
 import * as Three from "../Three.ts"
 import * as ThreeHost from "../ThreeHost.ts"
+import type * as Viewport from "../Viewport.ts"
 
 type IsCore<V> = [V] extends [never] ? true
   : [V] extends [Three.Elements<Three.Core>] ? [Three.Elements<Three.Core>] extends [V] ? true
@@ -69,10 +85,10 @@ type VocabularyOption<V extends View.Elements> = IsCore<V> extends true ? {
  */
 export type TestOptions<V extends View.Elements, Events = unknown> =
   & VocabularyOption<V>
-  & Pick<ThreeHost.MakeHostOptions, "invalidate" | "warn">
+  & Pick<ThreeHost.LayerOptions, "scene" | "camera" | "mode" | "warn">
   & {
-    /** The scene to mount on. A fresh one by default. */
-    readonly scene?: THREE.Scene | undefined
+    /** The viewport's size in CSS pixels. 800 by 800 by default. */
+    readonly size?: Viewport.Size | undefined
     readonly key?: string | undefined
     readonly onEmit?: ((event: Events) => void) | undefined
   }
@@ -83,8 +99,8 @@ type OptionsArgument<V extends View.Elements, Events> = IsCore<V> extends true
   : [options: TestOptions<V, Events>]
 
 /**
- * A component mounted by {@link mount}, with the scene it renders to and the
- * host.
+ * A component mounted by {@link mount}, with the scene it renders to, the
+ * host, the runtime around them, and the ways to drive it.
  *
  * @stability experimental
  * @category models
@@ -93,9 +109,15 @@ type OptionsArgument<V extends View.Elements, Events> = IsCore<V> extends true
 export interface MountedApp<out Model, in Msg, in Props = never> {
   readonly root: Renderer.Root<Model, Msg, Props>
   readonly scene: THREE.Scene
-  readonly host: Renderer.Host<object> & { readonly dispose: () => void }
+  /** The camera the scene is viewed through, as `Three.Host` gives it. */
+  readonly camera: () => THREE.Camera
+  readonly host: Renderer.Host<object>
+  readonly loop: FrameLoop.FrameLoopShape
+  readonly viewport: Viewport.ViewportShape
   /** Lets renders and mounts started by the last input run. */
   readonly settle: Effect.Effect<void>
+  /** Fires an animation frame `ms` after the last, 16 by default, and settles. */
+  readonly frame: (ms?: number) => Effect.Effect<void>
 }
 
 const drainMicrotasks: Effect.Effect<void> = Effect.promise(async () => {
@@ -110,8 +132,13 @@ const settle: Effect.Effect<void> = Effect.andThen(
 )
 
 /**
- * Mounts `component` with `props` and settles. It lives until the caller's
- * Scope closes, and the host then disposes what it still owns.
+ * Mounts `component` with `props` on `ThreeHost.layer`, with the viewport at
+ * `size`, and settles. It lives until the caller's Scope closes, and the host
+ * then disposes what it still owns.
+ *
+ * **Details**
+ *
+ * Frames come only from `frame`, so the loop runs no steps on its own.
  *
  * **Gotchas**
  *
@@ -140,20 +167,22 @@ export const mount = <
 ): Effect.Effect<
   MountedApp<Model, Msg, Props>,
   never,
-  Exclude<R | RP, Three.Host> | Scope.Scope
+  Exclude<R | RP, Three.Host | FrameLoop.FrameLoop | Viewport.Viewport | ThreeHost.Runtime> | Scope.Scope
 > =>
   Effect.gen(function*() {
-    const scene = options?.scene ?? new THREE.Scene()
-    const invalidate = options?.invalidate ?? (() => {})
-    const host = ThreeHost.makeHost(options?.vocabulary ?? Three, {
-      invalidate,
-      warn: options?.warn
-    })
-    // Added before the root mounts, so it runs after the root unmounts.
-    yield* Effect.addFinalizer(() => Effect.sync(host.dispose))
-    const context = Context.make(Renderer.Renderer, { host }).pipe(
-      Context.add(Three.Host, { scene, invalidate })
-    )
+    const frames = TestAnimationFrames.make()
+    // Built before the root mounts, so it closes after the root unmounts.
+    const context = yield* Layer.build(
+      ThreeHost.layer({
+        vocabulary: options?.vocabulary ?? Three,
+        scene: options?.scene,
+        camera: options?.camera,
+        mode: options?.mode,
+        warn: options?.warn
+      })
+    ).pipe(Effect.provideService(HtmlSubscription.AnimationFrames, frames))
+    const { camera, loop, scene, viewport } = Context.get(context, ThreeHost.Runtime)
+    viewport.set(options?.size ?? { width: 800, height: 800 })
     const root = yield* Effect.provideContext(
       Renderer.mount(component as any, props as any, scene, {
         key: options?.key,
@@ -163,5 +192,14 @@ export const mount = <
       context
     )
     yield* settle
-    return { root, scene, host, settle }
+    return {
+      root,
+      scene,
+      camera,
+      host: Context.get(context, Renderer.Renderer).host,
+      loop,
+      viewport,
+      settle,
+      frame: (ms = 16) => Effect.andThen(Effect.sync(() => frames.fire(ms)), settle)
+    }
   }) as any

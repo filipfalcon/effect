@@ -127,6 +127,24 @@ describe("core vocabulary", () => {
     expect(h.mesh.on).type.not.toBeCallableWith("click", "Msg")
   })
 
+  it("offers makeDefault on cameras only", () => {
+    expect(h.perspectiveCamera.makeDefault()).type.toBe<
+      Three.Element<
+        "Msg",
+        never,
+        {},
+        THREE.PerspectiveCamera,
+        "perspectiveCamera",
+        ConstructorParameters<typeof THREE.PerspectiveCamera>
+      >
+    >()
+    expect(h.orthographicCamera.props({ zoom: 2 }).makeDefault(false)).type.toBeAssignableTo<
+      Three.Element<"Msg", never, {}, THREE.OrthographicCamera, "orthographicCamera", any>
+    >()
+    expect(h.perspectiveCamera.makeDefault).type.toBeCallableWith()
+    expect(h.mesh.makeDefault).type.not.toBeCallableWith()
+  })
+
   it("completes common attach paths and accepts any other", () => {
     expect(h.meshStandardMaterial.attach).type.toBeCallableWith("material")
     expect(h.fog.attach).type.toBeCallableWith("fog")

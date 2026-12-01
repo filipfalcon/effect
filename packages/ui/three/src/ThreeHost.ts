@@ -1,6 +1,12 @@
 /**
- * The Three.js host for `effect/ui`: `makeHost` is the `Renderer.Host` that
- * renders a tree into a Three.js scene.
+ * The Three.js host for `effect/ui`.
+ *
+ * - `makeHost`: the `Renderer.Host` that renders a tree into a Three.js
+ *   scene.
+ * - `layer`: the runtime around a scene, without a renderer or the DOM: a
+ *   host, a frame loop, the viewport and the camera fitted to it.
+ *
+ * The rest of this note is about the host itself.
  *
  * **Nodes are the Three.js objects themselves.** Refs and mounts receive the
  * `Mesh`, `Material` or `BufferGeometry` an element renders to, typed per
@@ -45,6 +51,11 @@
  * changes, and when a prop or an attached child puts a texture in or takes
  * one out.
  *
+ * **The camera.** A camera marked with `makeDefault` is the one the scene is
+ * viewed through. The host reports the camera marked last to
+ * `onCameraChange` whenever it changes: when one is marked, unmarked or
+ * disposed.
+ *
  * **Ownership.** The host disposes only what it constructed. Objects passed
  * in as prop values, such as a shared material or a loaded texture, belong to
  * whoever acquired them: before disposing an object, such as a
@@ -57,8 +68,9 @@
  * node and path: new `args` on anything but a geometry, a one-segment prop
  * that isn't a field of the node, an `attach` path or a dot-path prop that
  * doesn't resolve, a material or geometry under a parent without
- * `material` or `geometry`, and a child that has no attach path and isn't
- * an `Object3D` under an `Object3D`.
+ * `material` or `geometry`, a child that has no attach path and isn't an
+ * `Object3D` under an `Object3D`, and `makeDefault` on an object that isn't
+ * a camera.
  *
  * @stability experimental
  * @since 4.2.0
@@ -107,9 +119,15 @@
  * SOFTWARE.
  */
 
-import type * as Renderer from "effect/ui/Renderer"
-import type * as THREE from "three"
-import type * as Three from "./Three.ts"
+import * as Context from "effect/Context"
+import * as Effect from "effect/Effect"
+import * as Layer from "effect/Layer"
+import * as HtmlSubscription from "effect/ui/html/HtmlSubscription"
+import * as Renderer from "effect/ui/Renderer"
+import * as THREE from "three"
+import * as FrameLoop from "./FrameLoop.ts"
+import * as Three from "./Three.ts"
+import * as Viewport from "./Viewport.ts"
 
 /** The node `createText` returns. The vocabulary allows no text, so it never shows. */
 class TextNode {
@@ -139,6 +157,11 @@ export interface MakeHostOptions {
    * resolve. `console.warn` by default.
    */
   readonly warn?: ((message: string) => void) | undefined
+  /**
+   * Called with the camera marked with `makeDefault` last when that changes,
+   * or with `undefined` once none is marked.
+   */
+  readonly onCameraChange?: ((camera: THREE.Camera | undefined) => void) | undefined
 }
 
 /**
@@ -218,10 +241,14 @@ const isGeometry = (node: unknown): node is THREE.BufferGeometry => flag(node, "
 
 const isTexture = (value: unknown): value is THREE.Texture => flag(value, "isTexture")
 
+const isCamera = (node: unknown): node is THREE.Camera => flag(node, "isCamera")
+
+const isPerspectiveCamera = (node: unknown): node is THREE.PerspectiveCamera => flag(node, "isPerspectiveCamera")
+
 const isProjectionCamera = (
   node: unknown
 ): node is THREE.PerspectiveCamera | THREE.OrthographicCamera =>
-  flag(node, "isPerspectiveCamera") || flag(node, "isOrthographicCamera")
+  isPerspectiveCamera(node) || flag(node, "isOrthographicCamera")
 
 const projectionKeys = new Set([
   "fov",
@@ -408,8 +435,9 @@ const className = (node: object): string => node.constructor.name
  * **When to use**
  *
  * Use to render components into a scene you own and draw. Provide the host
- * as `Renderer.Renderer`, and `Three.Host` with the scene and a way to ask
- * for a frame, and call `dispose` when the tree is gone.
+ * as `Renderer.Renderer`, and `Three.Host` with the scene, the camera and a
+ * way to ask for a frame, and call `dispose` when the tree is gone. `layer`
+ * does this with a frame loop and the viewport.
  *
  * **Gotchas**
  *
@@ -461,6 +489,20 @@ export const makeHost = (
   const live = new Set<object>()
   const detached = new Set<object>()
   let dirty = false
+  /** The cameras marked with `makeDefault`, in the order they were marked. */
+  const marked: Array<THREE.Camera> = []
+
+  /** Marks `camera` last, or unmarks it, and reports a change of the last one. */
+  const markCamera = (camera: THREE.Camera, on: boolean): void => {
+    const before = marked[marked.length - 1]
+    const index = marked.indexOf(camera)
+    if (index >= 0) marked.splice(index, 1)
+    if (on) marked.push(camera)
+    const after = marked[marked.length - 1]
+    if (after === before) return
+    dirty = true
+    options?.onCameraChange?.(after)
+  }
 
   /** Tells `warn` about `path` of `node`, once. */
   const warnOnce = (state: NodeState, path: string, message: string): void => {
@@ -805,7 +847,9 @@ export const makeHost = (
   }
 
   const disposeOne = (node: object): void => {
-    if (!live.delete(node) || !disposable(node)) return
+    if (!live.delete(node)) return
+    if (isCamera(node)) markCamera(node, false)
+    if (!disposable(node)) return
     const state = states.get(node)
     if (state !== undefined) restoreOwn(node, state)
     node.dispose()
@@ -911,6 +955,15 @@ export const makeHost = (
     if (node instanceof TextNode || node instanceof Container) return
     const state = stateOf(node)
     if (state.last.has(name) && (name === "args" ? sameArgs : sameValue)(state.last.get(name), value)) return
+    if (name === "makeDefault") {
+      state.last.set(name, value)
+      if (isCamera(node)) {
+        markCamera(node, value === true)
+      } else {
+        warnOnce(state, name, `Three.js: makeDefault on ${className(node)}, which isn't a camera`)
+      }
+      return
+    }
     if (name === "args") {
       state.last.set(name, remember(value))
       if (!isGeometry(node)) {
@@ -1032,3 +1085,135 @@ export const makeHost = (
   }
   return host
 }
+
+/**
+ * Options for `layer`.
+ *
+ * @stability experimental
+ * @category models
+ * @since 4.2.0
+ */
+export interface LayerOptions extends Pick<MakeHostOptions, "warn"> {
+  /** The vocabulary the scene is written in: `Three`, or what `Three.make` returned. */
+  readonly vocabulary: Pick<Three.Vocabulary<Three.Catalog>, "name" | "catalog">
+  /** The scene to mount on. A fresh one by default. */
+  readonly scene?: THREE.Scene | undefined
+  /**
+   * The camera while none is marked with `makeDefault`. By default, a
+   * perspective camera 8 units in front of the origin, looking at it.
+   */
+  readonly camera?: THREE.Camera | undefined
+  /** When the frame loop draws. `"on-demand"` by default. */
+  readonly mode?: FrameLoop.RenderMode | undefined
+}
+
+/**
+ * The parts of a running scene, for whatever drives it: what draws the scene
+ * from the loop's `Render` stage and sets the viewport's size, such as a
+ * canvas or a test.
+ *
+ * @stability experimental
+ * @category services
+ * @since 4.2.0
+ */
+export interface RuntimeShape {
+  readonly scene: THREE.Scene
+  /** The camera the scene is viewed through, as `Three.Host` gives it. */
+  readonly camera: () => THREE.Camera
+  readonly loop: FrameLoop.FrameLoopShape
+  readonly viewport: Viewport.ViewportShape
+}
+
+/**
+ * Service for the parts of a running scene, which `layer` provides.
+ *
+ * @stability experimental
+ * @category services
+ * @since 4.2.0
+ */
+export class Runtime extends Context.Service<Runtime, RuntimeShape>()(
+  "@effect/ui-three/ThreeHost/Runtime"
+) {}
+
+const makeCamera = (): THREE.PerspectiveCamera => {
+  const camera = new THREE.PerspectiveCamera(50, 1, 0.1, 100)
+  camera.position.set(0, 0, 8)
+  camera.lookAt(0, 0, 0)
+  return camera
+}
+
+/** Gives a perspective camera the aspect of `size`, once it has an area. */
+const fitCamera = (camera: THREE.Camera, size: Viewport.Size): void => {
+  if (!isPerspectiveCamera(camera) || size.width <= 0 || size.height <= 0) return
+  camera.aspect = size.width / size.height
+  camera.updateProjectionMatrix()
+}
+
+/**
+ * Provides the runtime around a scene, without a renderer or the DOM: a host
+ * for `vocabulary`, a frame loop fed by `HtmlSubscription.AnimationFrames`,
+ * the viewport, and the camera fitted to it.
+ *
+ * **Details**
+ *
+ * - The host invalidates the loop at the end of every flush that changed the
+ *   scene, and so does a change of the viewport.
+ * - `Three.Host`'s `camera()` is the camera marked with `makeDefault` last,
+ *   or else the `camera` option. A perspective camera gets the viewport's
+ *   aspect when it becomes the camera and whenever the viewport changes.
+ * - The viewport starts at zero size: whatever drives the scene sets it.
+ * - Closing the Layer disposes what the host still owns and stops the loop.
+ *
+ * **Gotchas**
+ *
+ * The loop gets no frames where nothing provides `AnimationFrames`: its
+ * default never fires, so only `advance` runs frames.
+ *
+ * @stability experimental
+ * @category layers
+ * @since 4.2.0
+ */
+export const layer = (
+  options: LayerOptions
+): Layer.Layer<
+  Renderer.Renderer | Three.Host | FrameLoop.FrameLoop | Viewport.Viewport | Runtime
+> =>
+  Layer.effectContext(
+    Effect.gen(function*() {
+      const frames = yield* HtmlSubscription.AnimationFrames
+      const loop = yield* Effect.acquireRelease(
+        Effect.sync(() => FrameLoop.make({ mode: options.mode, frames })),
+        (loop) => Effect.sync(loop.close)
+      )
+      const viewport = Viewport.make()
+      const scene = options.scene ?? new THREE.Scene()
+      const fallback = options.camera ?? makeCamera()
+      let marked: THREE.Camera | undefined
+      const camera = () => marked ?? fallback
+      const invalidate = () => loop.invalidate()
+      const host = makeHost(options.vocabulary, {
+        invalidate,
+        warn: options.warn,
+        onCameraChange: (next) => {
+          marked = next
+          fitCamera(camera(), viewport.size())
+        }
+      })
+      yield* Effect.addFinalizer(() => Effect.sync(host.dispose))
+      yield* Effect.acquireRelease(
+        Effect.sync(() =>
+          viewport.listen((size) => {
+            fitCamera(camera(), size)
+            invalidate()
+          })
+        ),
+        (unlisten) => Effect.sync(unlisten)
+      )
+      return Context.make(Renderer.Renderer, { host }).pipe(
+        Context.add(Three.Host, { scene, camera, invalidate }),
+        Context.add(FrameLoop.FrameLoop, loop),
+        Context.add(Viewport.Viewport, viewport),
+        Context.add(Runtime, { scene, camera, loop, viewport })
+      )
+    })
+  )

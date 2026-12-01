@@ -71,12 +71,13 @@ describe("Three", () => {
         view: (h) => h.group(h.mesh.props({ name: "box" }))
       })
       const scene = new THREE.Scene()
+      const camera = new THREE.PerspectiveCamera()
       const host = ThreeHost.makeHost(Three)
       yield* Effect.addFinalizer(() => Effect.sync(host.dispose))
       yield* Renderer.mount(App, {}, scene, { head: false }).pipe(
         Effect.provideContext(
           Context.make(Renderer.Renderer, { host }).pipe(
-            Context.add(Three.Host, { scene, invalidate: () => {} })
+            Context.add(Three.Host, { scene, camera: () => camera, invalidate: () => {} })
           )
         )
       )

@@ -1,6 +1,6 @@
 /**
  * Test helpers for `@effect/ui-three`: `ThreeTest` mounts a scene with no
- * renderer or DOM.
+ * renderer or DOM, with animation frames to fire.
  *
  * @stability experimental
  * @since 4.2.0

@@ -11,6 +11,12 @@
  * @stability experimental
  * @since 4.2.0
  */
+export * as FrameLoop from "./FrameLoop.ts"
+
+/**
+ * @stability experimental
+ * @since 4.2.0
+ */
 export * as Three from "./Three.ts"
 
 /**
@@ -18,3 +24,15 @@ export * as Three from "./Three.ts"
  * @since 4.2.0
  */
 export * as ThreeHost from "./ThreeHost.ts"
+
+/**
+ * @stability experimental
+ * @since 4.2.0
+ */
+export * as ThreeSubscription from "./ThreeSubscription.ts"
+
+/**
+ * @stability experimental
+ * @since 4.2.0
+ */
+export * as Viewport from "./Viewport.ts"
