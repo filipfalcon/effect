@@ -14,6 +14,7 @@ Three.js vocabulary and scene host for building 3D scenes with `effect/ui`. You 
 - `Viewport`: the size and pixel ratio of the surface a scene draws to
 - `Interaction`: pointer input without the DOM: raycasting, hover, capture and clicks
 - `ThreeSubscription`: `onResize` and `onPointerMissed`
+- `ThreeCommand`: `measure`, `project` and `lookAt` on the object a ref names, and `invalidate`
 - `@effect/ui-three/testing`: `ThreeTest`, which mounts a scene with no renderer and no DOM, with frames to fire, and `ThreePointer`, pointer steps against a real raycast
 
 ## A scene
@@ -134,6 +135,46 @@ export const Turntable = Three.component({
 - Payloads are plain data with `Html`'s field names, plus `ndc`, the `ray`, and a `hit` with the point, distance, normal, uv, face, and instance.
 - Moves raycast at most once per frame, in the loop's `FrameLoop.Input` stage, and not at all while no element listens for moves or hover. Hover is checked again on each frame, since objects may move under a still pointer.
 - A subtree `h.keepAlive` parks out of the scene can't be hit, and a kept child that isn't drawn gets no missed clicks.
+
+## Commands
+
+`ThreeCommand` reads and acts on the object an element renders to. Name the element with a ref from `Three.ref`, run the Command from `update`, and its result comes back as a message:
+
+```ts
+const Cube = Three.ref("Cube", "mesh")
+
+const Message = UiSchema.TaggedEnum({
+  ClickedCube: {},
+  PlacedLabel: { x: Schema.Number, y: Schema.Number },
+  HidLabel: {}
+})
+
+export const Labelled = Three.component({
+  name: "Labelled",
+  model: Schema.NullOr(Schema.Struct({ x: Schema.Number, y: Schema.Number })),
+  message: Message
+}).make({
+  init: () => null,
+  update: {
+    ClickedCube: ($) =>
+      $.run(
+        ThreeCommand.project(Cube, (projection) =>
+          Option.match(projection, {
+            onNone: () => Message.HidLabel(),
+            onSome: ({ x, y }) => Message.PlacedLabel({ x, y })
+          }))
+      ),
+    PlacedLabel: (_, { x, y }) => ({ x, y }),
+    HidLabel: () => null
+  },
+  view: (h) => h.mesh.ref(Cube).on("click", Message.ClickedCube()).children(h.boxGeometry)
+})
+```
+
+- `measure` gives the object's bounds in world space, and `project` where its center is on screen, in CSS pixels and normalized device coordinates, through the scene's camera.
+- `lookAt` turns the object to face a point, and `invalidate` asks for a frame after a change outside the view, such as a texture's pixels.
+- Results are plain data. A ref whose element isn't rendered gives `Option.none()` or `{ found: false }`.
+- The Commands need only framework services, so they add no requirements to a component.
 
 ## Custom classes
 

@@ -29,6 +29,12 @@ export * as Three from "./Three.ts"
  * @stability experimental
  * @since 4.2.0
  */
+export * as ThreeCommand from "./ThreeCommand.ts"
+
+/**
+ * @stability experimental
+ * @since 4.2.0
+ */
 export * as ThreeHost from "./ThreeHost.ts"
 
 /**
