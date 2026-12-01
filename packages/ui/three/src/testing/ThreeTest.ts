@@ -57,28 +57,6 @@ import * as ThreeHost from "../ThreeHost.ts"
 import type * as Viewport from "../Viewport.ts"
 import * as ThreePointer from "./ThreePointer.ts"
 
-type IsCore<V> = [V] extends [never] ? true
-  : [V] extends [Three.Elements<Three.Core>] ? [Three.Elements<Three.Core>] extends [V] ? true
-    : false
-  : false
-
-/**
- * The `vocabulary` option for a root of vocabulary `V`: optional for the core
- * vocabulary and a host-neutral root, which mount with `Three`, and
- * otherwise required and checked against `V`.
- */
-type VocabularyOption<V extends View.Elements> = IsCore<V> extends true ? {
-    /** The vocabulary the scene is written in. `Three` by default. */
-    readonly vocabulary?: Pick<Three.Vocabulary<Three.Core>, "name" | "catalog"> | undefined
-  }
-  : {
-    /** The vocabulary the scene is written in: what `Three.make` returned. */
-    readonly vocabulary: Pick<
-      Three.Vocabulary<V extends { readonly Catalog: infer C extends Three.Catalog } ? C : never>,
-      "name" | "catalog"
-    >
-  }
-
 /**
  * Options for {@link mount}.
  *
@@ -87,7 +65,7 @@ type VocabularyOption<V extends View.Elements> = IsCore<V> extends true ? {
  * @since 4.2.0
  */
 export type TestOptions<V extends View.Elements, Events = unknown> =
-  & VocabularyOption<V>
+  & ThreeHost.VocabularyOption<V>
   & Pick<ThreeHost.LayerOptions, "scene" | "camera" | "mode" | "warn" | "interaction">
   & {
     /** The viewport's size in CSS pixels. 800 by 800 by default. */
@@ -97,7 +75,7 @@ export type TestOptions<V extends View.Elements, Events = unknown> =
   }
 
 /** The options argument of `mount`: optional unless the root's vocabulary must be given. */
-type OptionsArgument<V extends View.Elements, Events> = IsCore<V> extends true
+type OptionsArgument<V extends View.Elements, Events> = {} extends ThreeHost.VocabularyOption<V>
   ? [options?: TestOptions<V, Events> | undefined]
   : [options: TestOptions<V, Events>]
 

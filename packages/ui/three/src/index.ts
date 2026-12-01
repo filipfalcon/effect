@@ -11,6 +11,12 @@
  * @stability experimental
  * @since 4.2.0
  */
+export * as All from "./All.ts"
+
+/**
+ * @stability experimental
+ * @since 4.2.0
+ */
 export * as FrameLoop from "./FrameLoop.ts"
 
 /**
@@ -29,6 +35,12 @@ export * as Three from "./Three.ts"
  * @stability experimental
  * @since 4.2.0
  */
+export * as ThreeCanvas from "./ThreeCanvas.ts"
+
+/**
+ * @stability experimental
+ * @since 4.2.0
+ */
 export * as ThreeCommand from "./ThreeCommand.ts"
 
 /**
@@ -36,6 +48,12 @@ export * as ThreeCommand from "./ThreeCommand.ts"
  * @since 4.2.0
  */
 export * as ThreeHost from "./ThreeHost.ts"
+
+/**
+ * @stability experimental
+ * @since 4.2.0
+ */
+export * as ThreeRenderer from "./ThreeRenderer.ts"
 
 /**
  * @stability experimental

@@ -1,4 +1,4 @@
-import { Three, ThreeHost } from "@effect/ui-three"
+import { All, Three, ThreeHost } from "@effect/ui-three"
 import { ThreeTest } from "@effect/ui-three/testing"
 import { assert, describe, it } from "@effect/vitest"
 import { Context, Effect, Schema } from "effect"
@@ -92,4 +92,33 @@ describe("Three", () => {
       /<group> can't hold text in the three vocabulary/
     )
   })
+})
+
+describe("All", () => {
+  it("has every class three exports that can be a tag, and no other", () => {
+    assert.strictEqual(All.catalog.mesh, THREE.Mesh)
+    assert.strictEqual(All.catalog.lOD, THREE.LOD)
+    assert.strictEqual(All.catalog.meshPhysicalMaterial, THREE.MeshPhysicalMaterial)
+    assert.strictEqual(All.catalog.canvasTexture, THREE.CanvasTexture)
+    assert.strictEqual(All.catalog.fogExp2, THREE.FogExp2)
+    assert.notProperty(All.catalog, "vector3")
+    assert.notProperty(All.catalog, "webGLRenderer")
+    assert.strictEqual(All.vocabulary.catalog, All.catalog)
+    assert.strictEqual(All.vocabulary.tags, All.tags)
+  })
+
+  it.effect("is a vocabulary itself, for the host", () =>
+    Effect.gen(function*() {
+      const App = All.component({
+        name: "App",
+        model: Schema.Null,
+        message: Schema.Never
+      }).make({
+        init: () => null,
+        update: (model) => model,
+        view: (h) => h.arrowHelper.props({ name: "arrow" })
+      })
+      const { scene } = yield* ThreeTest.mount(App, {}, { vocabulary: All })
+      assert.instanceOf(scene.getObjectByName("arrow"), THREE.ArrowHelper)
+    }).pipe(Effect.scoped))
 })

@@ -5,17 +5,21 @@ Three.js vocabulary and scene host for building 3D scenes with `effect/ui`. You 
 ## Requirements
 
 - Peer dependencies: `effect`, `three` (`>=0.187.0`), and `@types/three` for TypeScript
+- Runtime: a browser with WebGL, or WebGPU for `renderer: "webgpu"`. Tests run in Node without either.
 
 ## Modules
 
 - `Three`: the core vocabulary, as `Html` is the HTML one: `Three.component`, `Three.H`, `Three.ref`, `Three.make(catalog)` with the default catalog `Three.core`, typed props, and `Three.Host`
-- `ThreeHost`: `makeHost`, the `Renderer.Host` that renders a tree into a Three.js scene, and `layer`, the runtime around it
+- `ThreeHost`: `makeHost`, the `Renderer.Host` that renders a tree into a Three.js scene; `layer`, the runtime around it; `layerFromRenderer` and `layerFromCanvas`, which draw it; and `mount` and `mountEffect`, for a Three.js app on a canvas
+- `ThreeCanvas`: `make` and `view`, to embed a scene in an HTML view
+- `ThreeRenderer`: the renderer as a service, `RendererFactory`, and the settings that may change while it runs
+- `All`: the vocabulary of every class `three` exports that can be a tag. It imports all of Three.js.
 - `FrameLoop`: per-frame steps in stages, render modes, and `FrameLoop.step`
 - `Viewport`: the size and pixel ratio of the surface a scene draws to
 - `Interaction`: pointer input without the DOM: raycasting, hover, capture and clicks
 - `ThreeSubscription`: `onResize` and `onPointerMissed`
 - `ThreeCommand`: `measure`, `project` and `lookAt` on the object a ref names, and `invalidate`
-- `@effect/ui-three/testing`: `ThreeTest`, which mounts a scene with no renderer and no DOM, with frames to fire, and `ThreePointer`, pointer steps against a real raycast
+- `@effect/ui-three/testing`: `ThreeTest`, which mounts a scene with no renderer and no DOM, with frames to fire; `ThreePointer`, pointer steps against a real raycast; and `TestThreeRenderer`, a renderer that draws nothing, for a canvas's real mount in a DOM
 
 ## A scene
 
@@ -92,6 +96,8 @@ For pointer input, give the host to `Interaction.make`, which reads the handlers
 - Closing the Layer disposes what the host still owns and stops the loop.
 
 Views get the size as a message through `ThreeSubscription.onResize`, so they stay pure. Steps, mounts and Commands read it from the `Viewport` service.
+
+On a canvas, `ThreeHost.layerFromCanvas` does the drawing, the sizing and the pointer input: see [On a canvas](#on-a-canvas).
 
 ## Animation
 
@@ -176,6 +182,66 @@ export const Labelled = Three.component({
 - Results are plain data. A ref whose element isn't rendered gives `Option.none()` or `{ found: false }`.
 - The Commands need only framework services, so they add no requirements to a component.
 
+## On a canvas
+
+`ThreeHost.mount` runs a Three.js app on a `<canvas>` of its own, with no HTML around it. It acquires the renderer, keeps the viewport at the canvas's size, and feeds the scene the canvas's pointer events:
+
+```ts
+// In the browser entry module.
+Effect.runFork(Layer.launch(ThreeHost.mount(Cubes, { count: 3 }, document.querySelector("canvas")!)))
+```
+
+- `renderer: "webgpu"` draws with WebGPU. `three/webgpu` is loaded only then, and where the browser has no WebGPU, Three.js falls back to WebGL 2. A renderer that can't start fails with `ThreeRenderer.RendererUnavailable`.
+- `settings` sets shadows, tone mapping and exposure. A renderer that throws while drawing, such as on a lost device, stops drawing and goes to `onRenderError`.
+- Frames come from the page's `HtmlSubscription.AnimationFrames` where it provides them, or else from the canvas's window.
+- A root of a vocabulary made with `Three.make` takes that vocabulary as `vocabulary`, which is checked against the root's.
+- `mountEffect` returns the root. Under them are `layerFromCanvas`, `layerFromRenderer` for a renderer you acquired, such as one on an `OffscreenCanvas`, and `layer`.
+
+## Embedding in a page
+
+`ThreeCanvas` embeds a scene component in an HTML view, as a root of its own on a `<canvas>`. `make` defines the canvas's mount from the scene, and `view` puts it on `h.canvas`:
+
+```ts
+const CubesCanvas = ThreeCanvas.make("CubesCanvas", Cubes)
+
+const PageMessage = UiSchema.TaggedEnum({
+  ClickedAdd: {},
+  StartedRenderer: { backend: Schema.String },
+  FailedRenderer: { reason: Schema.String }
+})
+
+export const Page = Html.component({
+  name: "Page",
+  model: Schema.Struct({ count: Schema.Number, status: Schema.String }),
+  message: PageMessage
+}).make({
+  init: () => ({ count: 3, status: "Starting…" }),
+  update: {
+    ClickedAdd: ($) => $.evolve({ count: (count) => count + 1 }),
+    StartedRenderer: ($, { backend }) => $.evolve({ status: `Drawing with ${backend}` }),
+    FailedRenderer: ($, { reason }) => $.evolve({ status: `Can't draw: ${reason}` })
+  },
+  view: (h, model) =>
+    h.main(
+      h.button.on("click", PageMessage.ClickedAdd()).children("+ cube"),
+      ThreeCanvas.view(h, CubesCanvas, {
+        props: { count: model.count },
+        settings: { toneMapping: "aces" },
+        onReady: ({ backend }) => PageMessage.StartedRenderer({ backend }),
+        onUnavailable: ({ reason }) => PageMessage.FailedRenderer({ reason })
+      }).attr("aria-label", "Cubes"),
+      h.output(model.status)
+    )
+})
+```
+
+- The scene's props, events and required services carry over to the page: the props are checked, `onEmit` takes the scene's events, and a service the scene needs that the page doesn't provide is a compile error on the page.
+- New props reach the scene, and new settings the renderer, as the page renders them.
+- A scene that fails, or a renderer that throws while drawing, fails the page component that rendered the canvas. A renderer that can't start comes as `onUnavailable`.
+- A canvas that had a WebGL context can't get a WebGPU one, so key the canvas by the renderer when the page lets the user choose.
+- The scene inherits the page's services, but has its own query cache and message log. Share state with the page through `UiAtom.share`.
+- A scene written in a vocabulary from `Three.make` takes that vocabulary as `vocabulary` on `ThreeCanvas.make`, which is checked against the scene's.
+
 ## Custom classes
 
 `Three.make` makes a vocabulary from any catalog, shaped like the `Three` module, with its own `component` and `ref`. Spread `Three.core` and add classes from `three/addons` or your own, or list only the classes the app uses. There is no global registry, so two vocabularies don't interfere. Give the host the same vocabulary: every Three.js vocabulary shares one host marker, so the types can't catch a mismatch, and the host throws `Unknown Three.js tag` for a tag its catalog lacks.
@@ -199,6 +265,8 @@ export const host = ThreeHost.makeHost(Scene)
 A tag may not use a name `h` already has, such as `keepAlive` or `lazy`. A `text` tag replaces `h.text`.
 
 `Three.core` has no `LOD`: an `LOD` shows one of the levels added with `addLevel`, and the host would add every child as shown at once. Add `THREE.LOD` to your own catalog and set its levels from a mount.
+
+`All` is the vocabulary of every class `three` exports that can be a tag, named by the class with its first letter lowered, such as `torusKnotGeometry` or `canvasTexture`. It is found by scanning `three`'s exports, so it keeps all of Three.js in the bundle: use it to prototype, or in tools, and give an app a catalog of its own.
 
 ## Testing
 
@@ -234,6 +302,18 @@ export const picked = Effect.gen(function*() {
 - `find(name)` and `ndcOf(name)` give the object and where it is on screen; `send(input)` sends any pointer input as it is and returns whether an element got it.
 
 A component of a vocabulary made with `Three.make` is mounted with that vocabulary, which `ThreeTest` checks against the component: `ThreeTest.mount(Spinning, {}, { vocabulary: Scene })`.
+
+A page with a `ThreeCanvas` is tested like any page: in `HtmlScene`, mounts don't run, so `expectMount` checks the args the page sends the canvas, and `mounted` feeds back its reports, such as `{ _tag: "Emitted", event }`. To run the canvas's real mount in a DOM, or `ThreeHost.mount`, provide `TestThreeRenderer.layer`: its renderers draw nothing and count their draws, and `runtime()` gives the scene of the last canvas that started, for `ThreePointer.make`:
+
+```ts
+export const clicked = Effect.gen(function*() {
+  const renderer = TestThreeRenderer.make()
+  yield* BrowserHost.mountEffect(Page, {}, document.body).pipe(Effect.provide(TestThreeRenderer.layer(renderer)))
+  ThreePointer.make(renderer.runtime()).click("cube-1")
+}).pipe(Effect.scoped)
+```
+
+`TestThreeRenderer.make` also takes `unavailable`, for a renderer that can't start, and `renderError`, for one that throws while drawing.
 
 ## Credits
 

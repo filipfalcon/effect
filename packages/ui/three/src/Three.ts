@@ -14,8 +14,10 @@
  *   catalog, such as one of only the classes an app uses, or `Three.core`
  *   spread with classes from `three/addons` or your own.
  *
- * Give the host the same vocabulary:
- * `ThreeHost.makeHost(Three)`.
+ * Give the host the same vocabulary: `ThreeHost.makeHost(Three)`, or the
+ * `vocabulary` option of `ThreeHost.layer`, `ThreeHost.mount` and
+ * `ThreeCanvas.make`. `All` is the vocabulary of every class `three`
+ * exports that can be a tag.
  *
  * @stability experimental
  * @since 4.2.0

@@ -1,6 +1,7 @@
-import { Three } from "@effect/ui-three"
+import { All, Three, ThreeHost } from "@effect/ui-three"
+import type { ThreeRenderer } from "@effect/ui-three"
 import { ThreeTest } from "@effect/ui-three/testing"
-import type { Effect, Scope } from "effect"
+import type { Effect, Layer, Scope } from "effect"
 import { Schema } from "effect"
 import { Component } from "effect/ui"
 import { Html } from "effect/ui/html"
@@ -9,6 +10,7 @@ import * as THREE from "three"
 import { describe, expect, it } from "tstyche"
 
 declare const h: Three.H<"Msg">
+declare const canvas: HTMLCanvasElement
 
 class Spinner extends THREE.Group {
   speed = 1
@@ -235,5 +237,46 @@ describe("ThreeTest.mount", () => {
 
   it("rejects a root of another host's vocabulary", () => {
     expect(ThreeTest.mount).type.not.toBeCallableWith(HtmlApp, {})
+  })
+})
+
+describe("ThreeHost.mount", () => {
+  it("takes the core vocabulary by default, and may fail to start a renderer", () => {
+    expect(ThreeHost.mountEffect(App, {}, canvas)).type.toBe<
+      Effect.Effect<Renderer.Root<null, never, {}>, ThreeRenderer.RendererUnavailable, Scope.Scope>
+    >()
+    expect(ThreeHost.mount(App, {}, canvas)).type.toBe<
+      Layer.Layer<never, ThreeRenderer.RendererUnavailable, never>
+    >()
+  })
+
+  it("requires a made vocabulary, and only that one", () => {
+    expect(ThreeHost.mount).type.toBeCallableWith(SceneApp, {}, canvas, { vocabulary: Scene })
+    expect(ThreeHost.mountEffect).type.toBeCallableWith(SceneApp, {}, canvas, { vocabulary: Scene })
+    expect(ThreeHost.mount).type.not.toBeCallableWith(SceneApp, {}, canvas)
+    expect(ThreeHost.mount).type.not.toBeCallableWith(SceneApp, {}, canvas, { vocabulary: Three })
+    expect(ThreeHost.mount).type.toBeCallableWith(App, {}, canvas, { renderer: "webgpu" })
+  })
+
+  it("rejects a root of another host's vocabulary", () => {
+    expect(ThreeHost.mount).type.not.toBeCallableWith(HtmlApp, {}, canvas)
+  })
+})
+
+describe("All", () => {
+  it("types the tags of every class three exports that can be one", () => {
+    expect(All.ref("Knot", "torusKnotGeometry")).type.toBe<Renderer.Ref<THREE.TorusKnotGeometry>>()
+    expect(All.ref("Arrow", "arrowHelper")).type.toBe<Renderer.Ref<THREE.ArrowHelper>>()
+    expect(All.ref).type.not.toBeCallableWith("Nope", "vector3")
+  })
+
+  it("is a vocabulary itself", () => {
+    expect(Component.define).type.toBeCallableWith({
+      name: "App",
+      model: Schema.Null,
+      message: Schema.Never,
+      elements: All
+    })
+    expect(ThreeHost.makeHost).type.toBeCallableWith(All)
   })
 })
